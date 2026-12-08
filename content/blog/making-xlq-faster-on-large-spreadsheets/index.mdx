@@ -56,6 +56,12 @@ A smaller, unrelated cleanup came out of the same investigation and shipped on i
 Before starting a refactor, I checked the pattern against two real datasets, 105,012 rows and 407,076 rows (nearly four times the row count): the slowdown scaled roughly linearly with rows, and the cost was specific to xlsx parsing rather than something baked into reading large files in general.
 
 ```mermaid
+---
+config:
+  themeVariables:
+    xyChart:
+      plotColorPalette: '#2563eb'
+---
 xychart-beta
     title "Read time by row count, before the custom reader"
     x-axis ["105,012 rows", "407,076 rows"]
