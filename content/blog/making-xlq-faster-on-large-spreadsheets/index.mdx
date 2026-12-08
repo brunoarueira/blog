@@ -1,0 +1,119 @@
+---
+title: 'Making xlq 2.4x Faster on Large Spreadsheets'
+slug: making-xlq-faster-on-large-spreadsheets
+date: '2026-12-08'
+tags: ['go', 'performance', 'cli', 'open-source', 'software-engineering']
+---
+
+[xlq](https://github.com/brunoarueira/xlq) is a jq/yq-style command-line tool I maintain for querying spreadsheets from the shell. Reading `.xlsx` goes through [excelize](https://github.com/qax-os/excelize), a mature Go library that already handles OOXML's own long tail of real-world edge cases.
+
+I was testing whether xlq could handle large exports, and `xlq '.Data' large.xlsx` against NYC's [For Hire Vehicles (FHV) - Active](https://data.cityofnewyork.us/Transportation/For-Hire-Vehicles-FHV-Active/8wbx-tsch/about_data) dataset, 105,012 rows, took over 13 seconds. A second dataset, [Civil Service List (Active)](https://data.cityofnewyork.us/City-Government/Civil-Service-List-Active-/vx8i-nprf/about_data), 407,076 rows, made it worse. Fixing that forced a bigger decision too.
+
+## Measuring
+
+Baseline, on a synthetic fixture shaped like the real complaint (105,012 rows, 14 columns, mixed string/number/date/bool): 27.16 seconds.
+
+xlq's `lazySheet` type keeps a sheet's `Rows` lazy: nothing reads a row until something ranges over it. Opening the file and listing sheets is cheap regardless of row count. 26 of the 27 seconds were spent inside that one loop.
+
+## The first quick win was also a correctness fix
+
+A CPU profile of that loop put about 71% of total time inside excelize's own row-reading call, and roughly a fifth of the *entire* runtime computing a formatted display string, like `"$1,234.50"`, for every cell in every row. My own cell reader discarded that string for almost every cell, since only string-typed cells use it.
+
+excelize already supports reading raw values, via `excelize.Options{RawCellValue: true}`. The fix was asking for the raw value at the source instead of computing and discarding a formatted one per cell.
+
+Prototyped the change first, then ran it against the full existing test suite (shared strings, hidden number formats, cached and live formulas, sparse sheets, ISO dates): every case passed unchanged.
+
+Result: 27.16s → 6.26s, about 4.3x, with byte-identical JSON output before and after.
+
+It also fixed a real bug along the way. An Excel custom number format has up to four semicolon-separated sections (positive;negative;zero;text), and any section can be left empty:
+
+```
+;;;
+```
+
+Three empty sections, no fourth. Applied to a cell, it displays nothing for any numeric value, positive, negative, or zero, while the real value sitting underneath is untouched. A cell holding `99` with that format renders blank, but it's still `99`. That's the "hide this value" trick, and it's also exactly what broke: excelize's row reader used to trim a *trailing* cell formatted this way (nothing after it in the row) because the trim decision ran on the formatted text, which for a cell like this is blank. Reading raw values means the trim now runs on the real value underneath, so a trailing hidden-format cell stops silently vanishing.
+
+## A second quick win, with a near-miss
+
+Profiling a separate, string-heavy fixture, I found a second cost: once a workbook's shared-strings table (every unique text value in the file, deduplicated) decompresses past 16 MiB, excelize's `UnzipXMLSizeLimit` kicks in and spills it to a temporary file instead of keeping it in memory: every later string lookup becomes a disk read instead of an in-memory index. Easy to hit with around 100K rows spread across several string columns with meaningfully repeated values. On that fixture, this accounted for 58–88% of total time.
+
+I caught the first draft of the fix in review before merge: it removed the cap entirely. The reasoning: a separate, cumulative size check elsewhere already bounded the total memory a file could ever claim, so a per-part cap on top of that felt redundant. It wasn't: the cumulative check bounds the *total* across every part in the file, while the per-part cap bounds how much any *single* part can claim resident in memory *at once*. Removing it meant one adversarial part (most easily the shared-strings table, since it's many repeated strings) could claim the entire memory budget in one contiguous allocation instead of being forced to spread across many separately-capped parts.
+
+The fix was a *higher* cap ([ADR 0047](https://github.com/brunoarueira/xlq/blob/main/docs/adr/0047-raise-xlsx-shared-strings-xml-size-limit.md)). Measured directly: that fixture needed about 62.6 MiB of shared-strings data decompressed. Raised the limit to 128 MiB, comfortable headroom over the measured need, while staying well under the memory budget a single part could otherwise claim outright.
+
+Neither real dataset behind this post's own complaint ever exercises this path. Both export every string inline (`t="inlineStr"`), not through a shared-strings table at all, checked directly against both files: zero bytes of `xl/sharedStrings.xml` in either archive. That's a property of whatever produced those exports, not of excelize: the project's own standing benchmark fixture, built the ordinary way through excelize's own cell-writing API, does get a shared-strings table (12.26 MB decompressed, comfortably under the 16 MiB cap either way) by default. The fix is real, and the kind of workbook it protects is common, but it isn't part of why the FHV or Civil Service List exports got faster.
+
+## Chasing a third win that was not there
+
+With the shared-strings cost gone, I traced the next cost to a per-cell `f.GetCellFormula` call, made unconditionally on every cell only to check whether a formula exists at all. Prototyped making it lazy (called only when the raw value came back empty) and measured the gain: 5.30s before, 4.95s after, a modest ~7% improvement, not worth the behavior change it required (a value-bearing cell that also carries a cached formula would silently stop reporting that formula, breaking an already-tested guarantee).
+
+I profiled again and found why the gain was so small: every value-bearing cell also needs `GetCellType`, which routes through the exact same expensive path as `GetCellFormula`: `getCellStringFunc`, backed by a second, reflection-parsed copy of the worksheet that the lightweight streaming read never builds. Eliminating one call doesn't help when the other pays the identical tax regardless. Closed the investigation without a fix, with the measurement that explains why.
+
+A smaller, unrelated cleanup came out of the same investigation and shipped on its own merits: pre-allocating a row's cell slice using its already-known column count. No measurable change to wall-clock time, but a real, consistent drop in allocated memory, about 2.5% less, averaged over several runs. Nothing was broken before this one; it's purely a memory optimization.
+
+## Grounding the decision in real data
+
+Before starting a refactor, I checked the pattern against two real datasets, 105,012 rows and 407,076 rows (nearly four times the row count): the slowdown scaled roughly linearly with rows, and the cost was specific to xlsx parsing rather than something baked into reading large files in general.
+
+```mermaid
+xychart-beta
+    title "Read time by row count, before the custom reader"
+    x-axis ["105,012 rows", "407,076 rows"]
+    y-axis "Seconds" 0 --> 32
+    line [10.21, 38.77]
+```
+
+A 3.9x row-count increase produced a 3.8x time increase: roughly linear, not worse. The same data read as CSV was close to an order of magnitude faster per row.
+
+## The bigger decision: a reader of my own
+
+The remaining cost traced to `GetCellFormula` and `GetCellType` both routing through `getCellStringFunc`: a second, reflection-based copy of the worksheet, entirely separate from the lightweight streaming read already in use. The type-classification logic itself turned out to be trivial: OOXML's own cell-type attribute maps to one of seven codes (`b`/`d`/`n`/`e`/`s`/`str`/`inlineStr`) through a fixed switch, confirmed directly against excelize's own source. What excelize doesn't expose is that raw attribute, or the pieces around it, at all: resolving a sheet name to its underlying XML file, resolving a shared-string index to its text, and streaming a worksheet's row and cell XML all had to be reimplemented independently.
+
+I built a reader for the worksheet format ([ADR 0048](https://github.com/brunoarueira/xlq/blob/main/docs/adr/0048-custom-xlsx-worksheet-read-path.md)): `streamWorksheetRows`, `decodeRowXML`, `decodeCellXML`, reading the workbook relationships, the shared-strings table, and each worksheet's XML directly, the same direct-streaming approach `internal/ods` already uses for ODS files ([ADR 0010](https://github.com/brunoarueira/xlq/blob/main/docs/adr/0010-ods-reader-no-dependency.md)). This narrows the original decision to depend on excelize. excelize stays in use for everything the new reader doesn't touch: the upfront size-limit enforcement that runs before any of this starts, style resolution, live formula calculation for an uncached formula, and the entire write path.
+
+There's a second benefit this decision wasn't originally built for, found only by measuring the two real datasets directly. `UnzipXMLSizeLimit` applies to every XML part excelize decompresses, not only the shared-strings table. The Civil Service List file's own worksheet XML is 342 MB, well past that cap either way, so excelize's `Rows`/`Columns` path was spilling the *entire worksheet* to a temporary file on every read, not only its shared strings. The custom reader never routes the worksheet through that decompression path at all, so the spill never triggers. On this file that mattered more than the reflection-tax removal: system time alone dropped from roughly 21s to under half a second between the two binaries. One practical note for reading this file at all: it needs `--max-size` raised past xlq's own default of 256 MiB, since the worksheet alone exceeds it.
+
+There are now two independent implementations of "read an xlsx file" in the codebase, and keeping both correct as the format's edge cases surface over time is an ongoing cost, not a one-time one. excelize earned its place as a dependency with a long track record against a messy real-world format; the new reader starts without that track record, on purpose, for the one hot path where it was worth the trade.
+
+## What the format does not tell you up front
+
+A few things only showed up once I was reading the raw XML myself instead of trusting a library to have already handled them:
+
+- A workbook's sheet-to-file mapping is not a naming convention. `Sheet1` is not reliably `sheet1.xml`. Confirmed this the hard way, by deliberately deleting and renaming sheets in a real workbook and inspecting what came out. The real mapping lives in the workbook's own relationships, and has to be resolved from there every time.
+- Spreadsheet XML has its own escaping scheme for control characters that aren't legal in plain XML, not JSON's scheme, not HTML's.
+- Reconstructing a formula dragged across many cells means working from an asymmetry: only the first cell in the group stores the literal formula text, every other cell only references it with an offset. Checked, empirically, that this isn't a rare edge case before deciding to keep that one case on excelize's own `GetCellFormula` (via `readCell`) rather than risk a silently wrong reconstruction of my own.
+- The riskiest thing caught, more than once, across separate reviews: a crafted file with many minimal elements can cost far more real memory once loaded than its size on disk suggests. Found and fixed that same shape of problem in three separate places, once for the shared-strings table, once for a worksheet's rows, by the same pattern each time: a measured, bounded overhead budget (`resolvedCellOverhead`, 96 bytes per resolved cell) instead of trusting raw byte counts as a proxy for real memory cost.
+- One of those same review passes also caught something scarier than a memory bound: an invalid cell reference was being silently ignored and falling back to a guessed column, which meant a malformed file could place a real value in the wrong cell with no error at all. Checked what excelize itself does in the same situation (a hard error, not a silent fallback) and matched it.
+
+## Verifying it like I meant it
+
+Before calling any of this done, I diffed the complete output, not a sample, of the old and new readers against both real-world datasets, and confirmed it was byte-for-byte identical in both cases. The full existing regression suite ran unchanged against the new reader too. A faster reader that produced different output wasn't something I was willing to ship.
+
+## One more pass, after it already worked
+
+Once the new reader was correct and merged, I profiled it again instead of assuming the obvious rewrite was also the finished one. Two things stood out. A helper that read a cell's value and formula text was using the standard library's general-purpose, reflection-based element decoder for what is always plain text: 16.47% of total CPU time, for two calls that never needed reflection. And a coordinate string was being computed for every single cell, even though it's only ever used for the minority of cells that carry a formula: 7.19% of allocations spent on work most cells didn't need.
+
+Fixing both: 2.33s → 2.145s on the same large-sheet benchmark, about 8% faster, with memory down from 1908MB to 1705MB and allocations down from roughly 34.1 million to 28.6 million, about 16% fewer. I re-diffed both real datasets' full output against the pre-change binary again before trusting any of it. Still byte-for-byte identical.
+
+The same pass turned up two more real correctness bugs, not only performance ones: the silent wrong-cell-placement issue mentioned above, and a case where my own fast text reader diverged from the standard library's own semantics on nested XML elements it was standing in for. Neither one was performance-motivated to find; they came from reviewing the new code with the same suspicion I'd been applying to excelize's.
+
+## The numbers
+
+The full chain, each step measured against what came before it:
+
+- Baseline, 105,012-row synthetic fixture: 27.16s
+- After reading raw values instead of formatted ones: 6.26s (~4.3x)
+- On the project's own standing large-sheet benchmark (a different, more string-heavy fixture than the first prototype, used for every number below): 5.30s with both fixes applied: the shared-strings cap raise made no measurable difference on this particular fixture, since its own shared-strings table decompresses to about 12.26 MB, under the 16 MiB threshold that fix addresses either way
+- After the custom worksheet reader alone: 2.33s, 1.908GB, 34.1M allocations
+- After the follow-up profiling pass: 2.145s, 1.705GB, 28.6M allocations (~8% faster, ~11% less memory, ~16% fewer allocations than the step before it)
+
+On the two real datasets that motivated all of this, measuring specifically what the custom reader contributed, output diffed byte-for-byte both times:
+
+- 105,012 rows: 10.21s → 4.22s (~2.4x)
+- 407,076 rows: 38.77s → 11.47s (~3.4x, confirmed across repeated runs, consistently landing between roughly 2.9x and 3.5x)
+
+The real complaint that started this went from over 13 seconds to 4.22.
+
+## Final thoughts
+
+Nothing here was one clever idea. It was a baseline, a fix that doubled as a bug fix, and a near-miss caught in review. It was also an investigation that found nothing and said so, a bigger decision made once the data justified it, and a correctness check at the end. That's the same discipline as [measuring before optimizing a 19 million row pipeline](/blog/optimizing-19-million-rows-pipeline-without-rewriting-it), applied to a smaller tool.
