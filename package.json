@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "@astrojs/sitemap": "^3.7.8",
-    "astro": "7.5.2",
+    "astro": "7.5.3",
     "astro-feather": "^1.0.0",
     "mermaid": "^13.0.0",
     "mini-svg-data-uri": "^1.4.4",
@@ -34,7 +34,7 @@
     "@fontsource/source-sans-pro": "^5.3.1",
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^26.6.12",
-    "markdown-it": "^15.1.1",
+    "markdown-it": "^15.2.1",
     "mdast-util-to-string": "^4.0.0",
     "playwright": "^1.66.1",
     "prism-themes": "^1.9.0",
@@ -42,7 +42,7 @@
     "sharp-ico": "^0.1.5",
     "tailwindcss": "^4.3.3",
     "typescript": "^6.0.3",
-    "vite": "^8.4.1"
+    "vite": "^8.4.6"
   },
   "packageManager": "yarn@1.22.22",
   "dependenciesMeta": {
