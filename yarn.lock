@@ -503,10 +503,10 @@
   resolved "https://registry.yarnpkg.com/@fontsource/source-code-pro/-/source-code-pro-6.0.0.tgz#2c9abcb783518b38e3b1b555fa8163af44514e09"
   integrity sha512-QTEq7s1cQwias5V37D2IwZGSt0RjEfxbzQAL7hmboYul3DTUSNiCnQFA0OnyIQ+C90QqwjTJOzvT2uKI8hTNMA==
 
-"@fontsource/source-sans-pro@^5.3.1":
-  version "5.3.1"
-  resolved "https://registry.yarnpkg.com/@fontsource/source-sans-pro/-/source-sans-pro-5.3.1.tgz#56331e1fddd3586e00b10366505aeb3caf7aef0d"
-  integrity sha512-9MhzXLh4F7fvldvvZtswkujFgMFLkIo0W9bYSps4KO2mpWLzSmSwQbFNt03ePyOO3kTCw+kwSk6hmv9yXWV+Jg==
+"@fontsource/source-sans-pro@^6.0.1":
+  version "6.0.1"
+  resolved "https://registry.yarnpkg.com/@fontsource/source-sans-pro/-/source-sans-pro-6.0.1.tgz#c02caba5da2d651ecbe05fd2579c04f217640e26"
+  integrity sha512-xFE08EJNFcndnmp0Tm315GWALuaG8V6jV9A0mxyS34IYrQsQoiZNG+FUAMZpRZnel4LJp733/yJ6RiX/bQKWLQ==
 
 "@img/colour@^1.1.0":
   version "1.1.0"
