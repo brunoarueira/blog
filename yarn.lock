@@ -498,10 +498,10 @@
   dependencies:
     tslib "^2.4.0"
 
-"@fontsource/source-code-pro@^5.3.2":
-  version "5.3.2"
-  resolved "https://registry.yarnpkg.com/@fontsource/source-code-pro/-/source-code-pro-5.3.2.tgz#ae8bbcae19bf3501b4f803246e3f545654207e1e"
-  integrity sha512-pQX3lBJMQ+GXkMUy3zuRX5y4TUdeugcSqK6zsAJ3uEP2n54MArqx/S9f1y5JEzmfrm7kZWUQpQrfVWAoxr6ksA==
+"@fontsource/source-code-pro@^6.0.0":
+  version "6.0.0"
+  resolved "https://registry.yarnpkg.com/@fontsource/source-code-pro/-/source-code-pro-6.0.0.tgz#2c9abcb783518b38e3b1b555fa8163af44514e09"
+  integrity sha512-QTEq7s1cQwias5V37D2IwZGSt0RjEfxbzQAL7hmboYul3DTUSNiCnQFA0OnyIQ+C90QqwjTJOzvT2uKI8hTNMA==
 
 "@fontsource/source-sans-pro@^5.3.1":
   version "5.3.1"
