@@ -30,7 +30,7 @@
     "@astrojs/check": "0.9.12",
     "@astrojs/mdx": "7.0.8",
     "@astrojs/rss": "4.0.20",
-    "@fontsource/source-code-pro": "^5.3.2",
+    "@fontsource/source-code-pro": "^6.0.0",
     "@fontsource/source-sans-pro": "^5.3.1",
     "@tailwindcss/vite": "^4.3.5",
     "@types/node": "^26.6.12",
